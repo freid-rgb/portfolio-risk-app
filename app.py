@@ -348,6 +348,65 @@ if not ytd_prices.empty:
 else:
     port_ytd = np.nan; bench_ytd = np.nan; ytd_returns_series = pd.Series(dtype=float)
 
+# ============================================================================
+# NEW: Weekly Return + Multi-Period Benchmark Comparison
+# ============================================================================
+
+def _weekly_returns(daily_r):
+    """Compound daily returns into Friday-ending weekly returns."""
+    w_ = (1 + daily_r).resample("W-FRI").prod() - 1
+    if not w_.empty and daily_r.index.max().dayofweek != 4:
+        w_ = w_.iloc[:-1]   # drop partial last week
+    return w_
+
+weekly_port = _weekly_returns(port_ret)
+weekly_bench = _weekly_returns(bench_ret)
+
+latest_weekly_ret  = float(weekly_port.iloc[-1]) if len(weekly_port) else np.nan
+avg_weekly_ret     = float(weekly_port.mean())   if len(weekly_port) else np.nan
+weekly_vol_ann     = float(weekly_port.std() * np.sqrt(52)) if len(weekly_port) > 1 else np.nan
+pct_positive_weeks = float((weekly_port > 0).mean() * 100)  if len(weekly_port) else np.nan
+
+# Per-holding latest weekly return (from `returns` DataFrame)
+_wb_sym = (1 + returns[valid]).resample("W-FRI").prod() - 1
+if not _wb_sym.empty and returns.index.max().dayofweek != 4:
+    _wb_sym = _wb_sym.iloc[:-1]
+latest_week_by_sym = _wb_sym.iloc[-1] * 100 if not _wb_sym.empty else pd.Series(dtype=float)
+
+pos["Weekly %"]         = pos["Symbol"].map(latest_week_by_sym)
+pos["Weekly Contrib %"] = (pos["Weekly %"] / 100) * pos["Weight_MV"] * 100
+pos["Weekly $ Impact"]  = (pos["Weekly Contrib %"] / 100) * total_port_val
+port_weekly_ret         = pos["Weekly Contrib %"].sum()
+
+def _trailing(r, n):
+    r = r.dropna()
+    if len(r) < n:
+        return np.nan
+    return float((1 + r.iloc[-n:]).prod() - 1)
+
+_PERIODS = [("1D", 1), ("1W", 5), ("1M", 21), ("3M (Q)", 63), ("6M", 126), ("1Y", 252)]
+_comp_rows = []
+for _lbl, _n in _PERIODS:
+    _p = _trailing(port_ret, _n)
+    _b = _trailing(bench_ret, _n)
+    _comp_rows.append({
+        "Period": _lbl,
+        "Portfolio": _p * 100,
+        "Benchmark": _b * 100,
+        "Excess": (_p - _b) * 100,
+    })
+_comp_rows.append({
+    "Period": "YTD",
+    "Portfolio": port_ytd * 100 if not np.isnan(port_ytd) else np.nan,
+    "Benchmark": bench_ytd * 100 if not np.isnan(bench_ytd) else np.nan,
+    "Excess":    (port_ytd - bench_ytd) * 100 if not (np.isnan(port_ytd) or np.isnan(bench_ytd)) else np.nan,
+})
+bench_comp_df = pd.DataFrame(_comp_rows)
+
+# ============================================================================
+# END NEW
+# ============================================================================
+
 def hist_var(series, conf, horizon):
     if horizon == 1: h = series
     else: h = series.rolling(horizon).apply(lambda x: (1 + x).prod() - 1, raw=True).dropna()
@@ -398,19 +457,35 @@ with tab1:
     c5.metric("Portfolio XIRR", f"{port_xirr*100:.1f}%" if not np.isnan(port_xirr) else "n/a")
 
     st.subheader("Returns & Contribution by Time Period")
-    rc1, rc2, rc3 = st.columns(3)
-    rc1.metric("Portfolio Daily Return", f"{port_daily_ret:+.2f}%")
-    rc2.metric("Portfolio Month-to-Date", f"{port_mtd_ret:+.2f}%")
-    rc3.metric("Portfolio Quarter-to-Date", f"{port_qtd_ret:+.2f}%")
-    
-    period_table = pos[["Symbol", "Weight_MV", "Daily %", "Daily Contrib %", "Daily $ Impact", "MTD %", "MTD Contrib %", "MTD $ Impact", "QTD %", "QTD Contrib %", "QTD $ Impact"]].sort_values("Weight_MV", ascending=False).copy()
-    period_table = period_table.rename(columns={"Weight_MV": "Weight", "Daily %": "D %", "Daily Contrib %": "D Contrib", "Daily $ Impact": "D $ Impact", "MTD %": "MTD %", "MTD Contrib %": "MTD Contrib", "MTD $ Impact": "MTD $ Impact", "QTD %": "QTD %", "QTD Contrib %": "QTD Contrib", "QTD $ Impact": "QTD $ Impact"})
+    rc1, rc2, rc3, rc4 = st.columns(4)
+    rc1.metric("Daily Return",        f"{port_daily_ret:+.2f}%")
+    rc2.metric("Weekly Return",       f"{port_weekly_ret:+.2f}%")
+    rc3.metric("Month-to-Date",       f"{port_mtd_ret:+.2f}%")
+    rc4.metric("Quarter-to-Date",     f"{port_qtd_ret:+.2f}%")
+
+    period_table = pos[["Symbol", "Weight_MV",
+                        "Daily %", "Daily Contrib %", "Daily $ Impact",
+                        "Weekly %", "Weekly Contrib %", "Weekly $ Impact",
+                        "MTD %", "MTD Contrib %", "MTD $ Impact",
+                        "QTD %", "QTD Contrib %", "QTD $ Impact"]].sort_values("Weight_MV", ascending=False).copy()
+    period_table = period_table.rename(columns={
+        "Weight_MV": "Weight",
+        "Daily %": "D %", "Daily Contrib %": "D Contrib", "Daily $ Impact": "D $ Impact",
+        "Weekly %": "W %", "Weekly Contrib %": "W Contrib", "Weekly $ Impact": "W $ Impact",
+        "MTD %": "MTD %", "MTD Contrib %": "MTD Contrib", "MTD $ Impact": "MTD $ Impact",
+        "QTD %": "QTD %", "QTD Contrib %": "QTD Contrib", "QTD $ Impact": "QTD $ Impact",
+    })
     period_style = period_table.style.format({
-        "Weight": "{:.1%}", 
+        "Weight": "{:.1%}",
         "D %": "{:+.2f}%", "D Contrib": "{:+.2f}%", "D $ Impact": "${:+,.2f}",
+        "W %": "{:+.2f}%", "W Contrib": "{:+.2f}%", "W $ Impact": "${:+,.2f}",
         "MTD %": "{:+.2f}%", "MTD Contrib": "{:+.2f}%", "MTD $ Impact": "${:+,.2f}",
-        "QTD %": "{:+.2f}%", "QTD Contrib": "{:+.2f}%", "QTD $ Impact": "${:+,.2f}"
-    }).map(lambda x: 'color: #00FFAA' if x > 0 else 'color: #FF4B4B', subset=["D %", "D Contrib", "D $ Impact", "MTD %", "MTD Contrib", "MTD $ Impact", "QTD %", "QTD Contrib", "QTD $ Impact"])
+        "QTD %": "{:+.2f}%", "QTD Contrib": "{:+.2f}%", "QTD $ Impact": "${:+,.2f}",
+    }).map(lambda x: 'color: #00FFAA' if x > 0 else 'color: #FF4B4B',
+           subset=["D %", "D Contrib", "D $ Impact",
+                   "W %", "W Contrib", "W $ Impact",
+                   "MTD %", "MTD Contrib", "MTD $ Impact",
+                   "QTD %", "QTD Contrib", "QTD $ Impact"])
     st.dataframe(period_style, use_container_width=True)
 
     st.subheader("Daily Contribution to Return ($)")
@@ -447,6 +522,16 @@ with tab2:
     c2.metric("Portfolio Alpha", f"{alpha*100:.1f}%")
     c3.metric("Benchmark Ann. Return", f"{bench_ann_ret*100:.1f}%")
 
+    # NEW: Multi-period trailing return comparison
+    st.subheader(f"Multi-Period Return vs. {bench}")
+    _comp_style = bench_comp_df.style.format({
+        "Portfolio": "{:+.2f}%",
+        "Benchmark": "{:+.2f}%",
+        "Excess":    "{:+.2f}%",
+    }).map(lambda x: 'color: #00FFAA' if x > 0 else 'color: #FF4B4B',
+           subset=["Portfolio", "Benchmark", "Excess"])
+    st.dataframe(_comp_style, use_container_width=True, hide_index=True)
+
     st.subheader("Growth of $10,000 (Portfolio vs Benchmark)")
     cum_port = (1 + port_ret).cumprod() * 10000
     cum_bench = (1 + bench_ret).cumprod() * 10000
@@ -455,6 +540,39 @@ with tab2:
     fig_growth.add_trace(go.Scatter(x=cum_bench.index, y=cum_bench, name=bench, line=dict(color='#EBD5B3', width=2, dash='dash')))
     fig_growth.update_layout(xaxis_title="Date", yaxis_title="Value ($)", hovermode="x unified", plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#EBD5B3"))
     st.plotly_chart(fig_growth, use_container_width=True)
+
+    # NEW: Weekly Return section
+    st.subheader("Weekly Return")
+    wc1, wc2, wc3, wc4 = st.columns(4)
+    _bench_latest_week = float(weekly_bench.iloc[-1]) if len(weekly_bench) else np.nan
+    wc1.metric(
+        "Latest Week",
+        f"{latest_weekly_ret*100:+.2f}%" if not np.isnan(latest_weekly_ret) else "n/a",
+        delta=f"{_bench_latest_week*100:+.2f}% (bench)" if not np.isnan(_bench_latest_week) else None,
+    )
+    wc2.metric("Avg Weekly",        f"{avg_weekly_ret*100:+.2f}%"    if not np.isnan(avg_weekly_ret)    else "n/a")
+    wc3.metric("Weekly Vol (ann.)", f"{weekly_vol_ann*100:.1f}%"      if not np.isnan(weekly_vol_ann)    else "n/a")
+    wc4.metric("Positive Weeks",    f"{pct_positive_weeks:.0f}%"      if not np.isnan(pct_positive_weeks) else "n/a")
+
+    _tail = 26
+    _wp = weekly_port.iloc[-_tail:] * 100
+    _wb = weekly_bench.reindex(_wp.index) * 100
+
+    fig_weekly = go.Figure()
+    fig_weekly.add_trace(go.Bar(x=_wp.index, y=_wp.values, name="Portfolio",
+                                marker_color="#FF6B00"))
+    fig_weekly.add_trace(go.Scatter(x=_wb.index, y=_wb.values, name=bench,
+                                    mode="lines+markers",
+                                    line=dict(color="#EBD5B3", width=2, dash="dot")))
+    fig_weekly.update_layout(
+        title=f"Weekly returns: portfolio vs {bench}",
+        xaxis_title="Week ending", yaxis_title="Weekly return (%)",
+        plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#EBD5B3"),
+        hovermode="x unified", height=360,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+    st.plotly_chart(fig_weekly, use_container_width=True)
 
     st.subheader("Value at Risk (Historical)")
     st.dataframe(var_df.style.format({"VaR (% of portfolio)": "{:.2f}%", "VaR ($)": "${:,.0f}"}), use_container_width=True)
@@ -500,7 +618,6 @@ with tab3:
     st.subheader("Target Allocation & Rebalancing")
     st.write("Type your Target % below. The app will calculate exactly how many shares you need to Buy or Sell to hit your goal.")
     
-    # Calculate average live price per share for the rebalancing table
     pos["Avg_Current_Price"] = pos["Market_Value"] / pos["Quantity"]
     rebal_df = pos[["Symbol", "Quantity", "Avg_Current_Price", "Market_Value", "Weight_MV"]].copy()
     rebal_df["Target %"] = 0.0
