@@ -384,7 +384,14 @@ def _trailing(r, n):
         return np.nan
     return float((1 + r.iloc[-n:]).prod() - 1)
 
-_PERIODS = [("1D", 1), ("1W", 5), ("1M", 21), ("3M (Q)", 63), ("6M", 126), ("1Y", 252)]
+_PERIODS = [
+    ("Daily",        1),
+    ("Weekly",       5),
+    ("Monthly",     21),
+    ("Quarterly",   63),
+    ("Semi-Annual", 126),
+    ("Annual",     252),
+]
 _comp_rows = []
 for _lbl, _n in _PERIODS:
     _p = _trailing(port_ret, _n)
@@ -463,6 +470,16 @@ with tab1:
     rc3.metric("Month-to-Date",       f"{port_mtd_ret:+.2f}%")
     rc4.metric("Quarter-to-Date",     f"{port_qtd_ret:+.2f}%")
 
+    # Benchmark comparison at Daily / Weekly / Monthly / Quarterly / Semi-Annual / Annual / YTD
+    st.subheader(f"Benchmark Comparison vs. {bench}")
+    overview_comp_style = bench_comp_df.style.format({
+        "Portfolio": "{:+.2f}%",
+        "Benchmark": "{:+.2f}%",
+        "Excess":    "{:+.2f}%",
+    }).map(lambda x: 'color: #00FFAA' if x > 0 else 'color: #FF4B4B',
+           subset=["Portfolio", "Benchmark", "Excess"])
+    st.dataframe(overview_comp_style, use_container_width=True, hide_index=True)
+
     period_table = pos[["Symbol", "Weight_MV",
                         "Daily %", "Daily Contrib %", "Daily $ Impact",
                         "Weekly %", "Weekly Contrib %", "Weekly $ Impact",
@@ -522,7 +539,7 @@ with tab2:
     c2.metric("Portfolio Alpha", f"{alpha*100:.1f}%")
     c3.metric("Benchmark Ann. Return", f"{bench_ann_ret*100:.1f}%")
 
-    # NEW: Multi-period trailing return comparison
+    # Multi-period trailing return comparison
     st.subheader(f"Multi-Period Return vs. {bench}")
     _comp_style = bench_comp_df.style.format({
         "Portfolio": "{:+.2f}%",
@@ -531,6 +548,28 @@ with tab2:
     }).map(lambda x: 'color: #00FFAA' if x > 0 else 'color: #FF4B4B',
            subset=["Portfolio", "Benchmark", "Excess"])
     st.dataframe(_comp_style, use_container_width=True, hide_index=True)
+
+    # Grouped bar chart: portfolio vs benchmark across all periods
+    _bar_df = bench_comp_df.melt(
+        id_vars="Period",
+        value_vars=["Portfolio", "Benchmark"],
+        var_name="Series", value_name="Return (%)",
+    )
+    fig_comp = px.bar(
+        _bar_df, x="Period", y="Return (%)", color="Series",
+        barmode="group",
+        color_discrete_map={"Portfolio": "#FF6B00", "Benchmark": "#EBD5B3"},
+        text_auto=".2f",
+    )
+    fig_comp.update_layout(
+        title=f"Trailing return by period: portfolio vs. {bench}",
+        plot_bgcolor="rgba(0,0,0,0)",
+        paper_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#EBD5B3"),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        height=380,
+    )
+    st.plotly_chart(fig_comp, use_container_width=True)
 
     st.subheader("Growth of $10,000 (Portfolio vs Benchmark)")
     cum_port = (1 + port_ret).cumprod() * 10000
@@ -541,7 +580,7 @@ with tab2:
     fig_growth.update_layout(xaxis_title="Date", yaxis_title="Value ($)", hovermode="x unified", plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#EBD5B3"))
     st.plotly_chart(fig_growth, use_container_width=True)
 
-    # NEW: Weekly Return section
+    # Weekly Return section
     st.subheader("Weekly Return")
     wc1, wc2, wc3, wc4 = st.columns(4)
     _bench_latest_week = float(weekly_bench.iloc[-1]) if len(weekly_bench) else np.nan
